@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Blog · Lingxiao Guo</title>
+  <meta name="description" content="Notes and long-form write-ups by Lingxiao Guo on agents, robot learning and simulation.">
+  <link rel="shortcut icon" href="../images/fav_icon2.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Titillium+Web:wght@400;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="blog.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="home" href="../">Lingxiao Guo</a>
+      <nav>
+        <a href="../#publications">Publications</a>
+        <a href="./">Blog</a>
+        <a href="https://x.com/Lingxiao234">Twitter</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="index-wrap">
+    <h1>Blog</h1>
+    <p class="sub">Long-form write-ups of experiments, mostly about what agents can and cannot do in robot learning.</p>
+
+    <a class="post-card" href="astra-weight-edit/">
+      <video playsinline autoplay loop muted src="astra-weight-edit/media/card.mp4" poster="astra-weight-edit/media/card.jpg"></video>
+      <div>
+        <div class="t">Astra Weight Edit: An Agent That Operates on Robot Policies</div>
+        <div class="a">Lingxiao Guo*, Angchen Xie* <span style="color:var(--ink-faint)">(* equal contribution)</span></div>
+        <div class="d">GPT-6 Astra edits the weights of &pi;0.5, world action models and Unitree G1 controllers directly, without gradients: probing activations to find what to change, compiling control priors into its least-influential neurons, and checking every edit on held-out episodes.</div>
+        <div class="m">November 2026</div>
+      </div>
+    </a>
+
+    <a class="post-card" href="agentic-real2sim/">
+      <video playsinline autoplay loop muted src="agentic-real2sim/media/card.mp4" poster="agentic-real2sim/media/card.jpg"></video>
+      <div>
+        <div class="t">An Agent in the Physics Sandbox: Real2Sim and Dexterous Retargeting with GPT-6</div>
+        <div class="a">Lingxiao Guo</div>
+        <div class="d">From one prompt, GPT-6 calibrates cameras against the robot itself, builds sim-ready assets and replays DROID episodes under contact dynamics in MuJoCo, and fails honestly on a snap-fit task. Then, from video alone and with some steering, it retargets a Rubik's cube turn and an egocentric serving video onto Wuji hands.</div>
+        <div class="m">November 2026</div>
+      </div>
+    </a>
+  </main>
+</body>
+</html>

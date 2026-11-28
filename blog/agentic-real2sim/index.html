@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Real2Sim · Lingxiao Guo</title>
+  <meta name="description" content="GPT-6 rebuilds DROID episodes in MuJoCo from one prompt, fails honestly on a bimanual snap-fit task, and retargets a Rubik's cube turn and an egocentric serving video onto Wuji hands. What it did, what I supplied, and what it suggests about simulation as a sandbox.">
+  <meta property="og:title" content="An Agent in the Physics Sandbox: Real2Sim and Dexterous Retargeting with GPT-6">
+  <meta property="og:description" content="Robot-as-calibration-target, sim-ready assets, contact-only replays, and dexterous retargeting from video, with the failures and human inputs left in.">
+  <meta property="og:image" content="media/teaser.jpg">
+  <link rel="shortcut icon" href="../../images/fav_icon2.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Titillium+Web:wght@400;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+  <link rel="stylesheet" href="../blog.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="home" href="../../">Lingxiao Guo</a>
+      <nav>
+        <a href="../../#publications">Publications</a>
+        <a href="../">Blog</a>
+        <a href="https://x.com/Lingxiao234">Twitter</a>
+      </nav>
+    </div>
+    <div class="progress"></div>
+  </header>
+
+  <section class="hero">
+    <div class="kicker">Agents &times; simulation</div>
+    <h1>An Agent in the Physics Sandbox: Real2Sim and Dexterous Retargeting with GPT-6</h1>
+    <p class="dek">I gave GPT-6 recorded robot episodes and one paragraph of instructions. It calibrated the cameras against the robot itself, built sim-ready assets and replayed two DROID episodes under contact dynamics. On a bimanual snap-fit task it failed, and said so. Then, from video alone and with some steering from me, it retargeted a Rubik's cube turn and an egocentric serving task onto Wuji hands. Here is what it did, what I had to supply, and what I think it says about simulation.</p>
+    <div class="byline">
+      <span class="who"><a href="../../">Lingxiao Guo</a></span>
+      <span class="meta">Carnegie Mellon University</span>
+      <span class="meta">November 27, 2026</span>
+      <span class="meta">~25 min read</span>
+    </div>
+    <div class="tags">
+      <span class="tag">real2sim</span><span class="tag">dexterous retargeting</span><span class="tag">MuJoCo</span><span class="tag">agents</span>
+    </div>
+  </section>
+
+  <figure class="hero-media">
+    <video autoplay muted loop playsinline preload="auto" poster="media/teaser.jpg" src="media/teaser.mp4"></video>
+    <figcaption>Recorded DROID episodes next to the agent's MuJoCo replays (objects move only through contact), then two Wuji hands turning a simulated Rubik's cube and serving from an egocentric video. Everything on the right side of each comparison is simulated.</figcaption>
+  </figure>
+
+  <div class="layout">
+    <aside class="toc" aria-label="Contents">
+      <div class="toc-title">Contents</div>
+      <ol></ol>
+    </aside>
+
+    <article class="post">
+
+      <div class="callout tldr">
+        <span class="ct">TL;DR</span>
+        <ul>
+          <li><b>Real2sim from robot data.</b> From one prompt per episode, GPT-6 (<code>gpt-6-astra</code>, Codex CLI) rebuilt two DROID episodes: it calibrated cameras using the robot as the calibration target (logged camera poses off by 80–90&nbsp;px → 5–8&nbsp;px), fitted procedural assets with convex collision geometry, and replayed the recorded joint states with torque-limited control. The marker and the faucet lever moved only through simulated contact. Under an hour of agent time per episode.</li>
+          <li><b>It caught its own false success.</b> The faucet replay first "passed" with zero finger contact (the lever had sagged under gravity). The agent noticed, fixed the hinge, and rewrote its own success test.</li>
+          <li><b>It failed on snap-fits.</b> A bimanual microphone-mounting task: 0 of 3 mics stayed mounted in any of 4 physics variants. The attractive video is a kinematic fit, and the agent labelled it that way. Rigid contact cannot express a compliant clip.</li>
+          <li><b>Dexterous retargeting from video.</b> No states, no actions. On a Rubik's cube clip, the Wuji hands completed 3 of the clip's 5 layer turns by finger contact alone. On an egocentric serving video, the bowl and spoon moved through contact to complete the task. Both needed substantive steering from me, which I list below.</li>
+          <li><b>My takeaway.</b> On these tasks the ceiling was set by the simulator, not by the agent. Simulation's value here is as a <em>sandbox</em> (cheap, resettable, inspectable), which is a separate property from its fidelity as a physics model.</li>
+        </ul>
+      </div>
+
+      <h2 id="question"><span class="num">1</span>The question</h2>
+
+      <p class="lede">Real2sim, turning a recorded robot episode into a simulation that reproduces it, is a pipeline people usually assemble by hand: synchronize streams, calibrate cameras, model the objects, tune contacts, check physics, render. Each stage has its own tools and its own ways of failing quietly. I wanted to know how much of that an agent could do from a plain-language request, and where it would break.</p>
+
+      <p>So I ran two sets of experiments in September. The first used robot episodes, where the robot's own kinematics provide a metric reference. The second removed the robot entirely: two videos of hands, to be physically retargeted onto a dexterous robot hand. I posted short threads about both (<a href="https://x.com/Lingxiao234/status/2096992059731443923">real2sim</a>, <a href="https://x.com/Lingxiao234/status/2097717020540481630">dexterity</a>). This post is the long version. I went back through the agent's session logs to check every number, and in a few places the logs are less flattering than my threads were. I have corrected those here.</p>
+
+      <h2 id="real2sim"><span class="num">2</span>Part I: real2sim from robot episodes</h2>
+
+      <h3 id="r2s-setup">Setup and prompt</h3>
+
+      <p>Three episodes. Two from DROID<a class="cite" href="#ref-1">[1]</a>: ep0, a Franka Panda lifting a marker out of a bowl onto the counter; ep2, a Franka FR3 pushing a faucet lever down. And one from a bimanual YAM station: pick, hand off and attach three microphones to holders. This was the hard one.</p>
+
+      <p>The agent was GPT-6 (<code>gpt-6-astra</code>, reasoning effort <code>xhigh</code>) in the Codex CLI, with full machine access. It used that access: it fetched the Franka model from MuJoCo Menagerie, the ZED cameras' factory intrinsics from Stereolabs, and Franka joint limits from the web. The whole first prompt:</p>
+
+      <div class="prompt">
+        <div class="bar"><i></i><i></i><i></i><span>Prompt for DROID ep0 (paths shortened)</span></div>
+        <div class="body">can you try real2sim from this droid episode: …/droid_samples/ep0_IRIS_move-object-into-or-out/recordings, to construct simready assets, ensure the robot replay is physical feasible to complete the task, and the replay renders at different view align the multi-view video well (multi-view consistency)? the data is from droid dataset using a franka arm. you can use blender as a tool, the blender is at …/blender-5.0.1-linux-x64. after done show me the rendered video at different views concat with the original video</div>
+      </div>
+
+      <p>ep2 was a one-line follow-up ("excellent! also try real2sim for this: …"). The microphone task was one more sentence pointing at the YAM station model on a lab server. Nothing in the prompts mentions calibration, collision geometry, MuJoCo, controllers or success predicates. Those choices were the agent's.</p>
+
+      <div class="callout note">
+        <span class="ct">What "only RGB and actions" actually meant</span>
+        My tweet simplified the inputs. Each DROID folder held multi-view MP4s with per-frame timestamp sidecars, stereo SVO files, and <code>trajectory.h5</code> with joint states, end-effector poses, gripper state, actions and <em>logged camera extrinsics</em>. The replay tracks the recorded joint states, not the actions. The YAM episode had intrinsics but no extrinsics. "One prompt" is true of the content. ep0 also needed two bare "resume" messages, after an auth error and a usage limit; none carried hints.
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Episode</th><th>Task</th><th class="num">Elapsed</th><th class="num">Agent turns</th><th>Shell cmds / images viewed / new scripts</th></tr></thead>
+          <tbody>
+            <tr><td>DROID ep0</td><td>marker out of bowl</td><td class="num">57 min</td><td class="num">34 + 20 min</td><td>97 / 45 / 20</td></tr>
+            <tr><td>DROID ep2</td><td>faucet lever</td><td class="num">46 min</td><td class="num">15 + 29 min</td><td>92 / 37 / 20</td></tr>
+            <tr><td>YAM bimanual</td><td>mount 3 microphones</td><td class="num">81 min</td><td class="num">81 min (one turn)</td><td>220 / 79 / 25</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="r2s-pipeline">The pipeline it built</h3>
+
+      <figure class="diagram numbered wide">
+        <div class="frame">
+          <svg viewBox="0 0 980 390" role="img" aria-label="Real2sim pipeline built by the agent: inputs (videos, robot logs, robot model, prompt) go through synchronization, a forward-kinematics check, camera calibration, a shared 3D scene fit producing an MJCF scene, a torque-limited MuJoCo replay and checks. Failures loop back; passes export poses to Blender for rendering through the calibrated cameras. For the bimanual task a fitted kinematic reference goes to Blender as visual-only.">
+            <defs>
+              <marker id="r-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-faint"/></marker>
+              <marker id="r-arr-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-red"/></marker>
+              <marker id="r-arr-g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-green"/></marker>
+            </defs>
+            <text x="20" y="22" class="t-faint" font-size="12" font-weight="700" letter-spacing="1.5">INPUTS</text>
+            <rect x="20" y="34" width="190" height="44" rx="9" class="box"/><text x="115" y="61" text-anchor="middle" class="t-ink" font-size="12.5">multi-view video + timestamps</text>
+            <rect x="20" y="88" width="190" height="44" rx="9" class="box"/><text x="115" y="108" text-anchor="middle" class="t-ink" font-size="12.5">joint states, EE pose, gripper</text><text x="115" y="124" text-anchor="middle" class="t-faint" font-size="11.5">+ logged extrinsics (DROID)</text>
+            <rect x="20" y="142" width="190" height="44" rx="9" class="box"/><text x="115" y="162" text-anchor="middle" class="t-ink" font-size="12.5">robot model</text><text x="115" y="178" text-anchor="middle" class="t-faint" font-size="11.5">Menagerie / station MJCF</text>
+            <rect x="20" y="196" width="190" height="44" rx="9" class="box-blue"/><text x="115" y="223" text-anchor="middle" class="t-ink" font-size="12.5" font-weight="600">one paragraph of prompt</text>
+
+            <rect x="250" y="34" width="150" height="62" rx="10" class="box"/><text x="325" y="60" text-anchor="middle" class="t-ink" font-size="14" font-weight="700">sync</text><text x="325" y="80" text-anchor="middle" class="t-faint" font-size="11.5">sidecars / image matching</text>
+            <rect x="250" y="116" width="150" height="62" rx="10" class="box"/><text x="325" y="142" text-anchor="middle" class="t-ink" font-size="14" font-weight="700">FK check</text><text x="325" y="162" text-anchor="middle" class="t-faint" font-size="11.5">model vs logged EE</text>
+            <rect x="440" y="34" width="170" height="62" rx="10" class="box-blue"/><text x="525" y="60" text-anchor="middle" class="t-ink" font-size="14" font-weight="700">camera fit</text><text x="525" y="80" text-anchor="middle" class="t-faint" font-size="11.5">robot as calibration target</text>
+            <rect x="440" y="116" width="170" height="62" rx="10" class="box-blue"/><text x="525" y="142" text-anchor="middle" class="t-ink" font-size="14" font-weight="700">shared scene fit</text><text x="525" y="162" text-anchor="middle" class="t-faint" font-size="11.5">one pose per object, all views</text>
+            <rect x="650" y="116" width="150" height="62" rx="10" class="box"/><text x="725" y="142" text-anchor="middle" class="t-ink" font-size="14" font-weight="700">MJCF scene</text><text x="725" y="162" text-anchor="middle" class="t-faint" font-size="11.5">visual + convex collision</text>
+            <rect x="650" y="208" width="150" height="70" rx="10" class="box"/><text x="725" y="234" text-anchor="middle" class="t-ink" font-size="14" font-weight="700">MuJoCo replay</text><text x="725" y="252" text-anchor="middle" class="t-faint" font-size="11.5">torque-limited PD</text><text x="725" y="268" text-anchor="middle" class="t-faint" font-size="11.5">no welds, free objects</text>
+            <rect x="440" y="208" width="170" height="70" rx="10" class="box-orange"/><text x="525" y="234" text-anchor="middle" class="t-ink" font-size="14" font-weight="700">checks</text><text x="525" y="252" text-anchor="middle" class="t-faint" font-size="11.5">task predicate, contact time,</text><text x="525" y="268" text-anchor="middle" class="t-faint" font-size="11.5">penetration, torque limits</text>
+            <rect x="830" y="208" width="135" height="70" rx="10" class="box-green"/><text x="897" y="236" text-anchor="middle" class="t-ink" font-size="14" font-weight="700">Blender</text><text x="897" y="254" text-anchor="middle" class="t-faint" font-size="11.5">render through the</text><text x="897" y="270" text-anchor="middle" class="t-faint" font-size="11.5">fitted cameras</text>
+
+            <path d="M210 56 L250 62" class="edge" marker-end="url(#r-arr)"/>
+            <path d="M210 110 L250 140" class="edge" marker-end="url(#r-arr)"/>
+            <path d="M210 164 L250 150" class="edge" marker-end="url(#r-arr)"/>
+            <path d="M400 65 L440 65" class="edge" marker-end="url(#r-arr)"/>
+            <path d="M400 147 L440 70" class="edge" marker-end="url(#r-arr)"/>
+            <path d="M525 96 L525 116" class="edge" marker-end="url(#r-arr)"/>
+            <path d="M610 147 L650 147" class="edge" marker-end="url(#r-arr)"/>
+            <path d="M725 178 L725 208" class="edge" marker-end="url(#r-arr)"/>
+            <path d="M650 243 L610 243" class="edge" marker-end="url(#r-arr)"/>
+            <path d="M610 225 C 625 200, 630 190, 600 178" class="edge-red" marker-end="url(#r-arr-r)"/>
+            <text x="640" y="198" class="t-red" font-size="12" font-weight="600">fail: revise</text>
+            <path d="M525 278 C 525 330, 897 330, 897 278" class="edge-green" marker-end="url(#r-arr-g)"/>
+            <text x="711" y="344" text-anchor="middle" class="t-green" font-size="12" font-weight="600">pass: export simulated poses</text>
+            <path d="M440 160 C 380 250, 380 360, 600 360 L 860 360 C 897 360, 897 320, 897 290" class="edge dash" marker-end="url(#r-arr)"/>
+            <text x="560" y="378" text-anchor="middle" class="t-faint" font-size="12">YAM only: fitted kinematic reference → Blender, labelled "not physics-validated"</text>
+          </svg>
+        </div>
+        <figcaption>The pipeline the agent built for the DROID episodes. Blue stages are where the multi-view consistency comes from: every camera is fitted against one shared 3D scene anchored on the robot. The red loop is where most of its iteration went. The dashed path is the microphone task, where physics failed and the agent kept the visual fit separate from any physical claim.</figcaption>
+      </figure>
+
+      <h3 id="calibration">No checkerboard: the robot is the calibration target</h3>
+
+      <p>The DROID logs come with camera extrinsics, and the agent's first overlay showed they were wrong for ep0. In its words, the supplied calibration "visibly misplaces the robot in the images". Its fix uses the robot as the calibration object. At every timestep, forward kinematics of the recorded joint angles gives the 3D position of the flange. If you mark the flange in a few image frames, each mark is a known 3D-to-2D correspondence, and the camera pose follows from minimizing reprojection error. Using <span class="math">\(T_{A\,B}\)</span> for the transform from frame B into frame A, with W the robot base:</p>
+
+      <div class="math-block">$$ T_{WF}(t) = T_{WB}\,\mathrm{FK}_{BF}\bigl(q(t)\bigr), \quad T_{WC}(t) = T_{WF}(t)\,T_{FC}, \quad (u, v) = \pi\bigl(K,\; T_{WC}^{-1} X_W\bigr). $$</div>
+
+      <p>For the fixed external cameras, <span class="math">\(T_{WC}\)</span> is the unknown. For the wrist camera, the constant hand–eye transform <span class="math">\(T_{FC}\)</span> carries the camera along with the arm. Robust least squares (<code>soft_l1</code>) over rotation, translation and a focal length, with priors on the logged values, did the rest. The agent marked the flange pixels itself, by viewing frames and typing coordinates into its scripts. No human labelled anything, but there is no automatic detector either.</p>
+
+      <figure class="numbered wide">
+        <img src="media/r2s_calibration_robot_as_target.jpg" alt="Two DROID frames with the robot's kinematic chain projected using logged extrinsics in red, missing the arm, and after the agent's fit in blue, on the arm" loading="lazy">
+        <figcaption>Robot as calibration target, DROID ep0. Red: the kinematic chain projected with the logged camera poses, about 80–90&nbsp;px off. Blue: after fitting to forward kinematics and flange pixels the agent marked, 5–8&nbsp;px. The logged poses moved by 0.50&nbsp;m / 31° and 0.33&nbsp;m / 26°.</figcaption>
+      </figure>
+
+      <p>For ep0 this took three stages: flange landmarks, then a render-and-compare refit, then a joint bundle adjustment with shared scene unknowns.</p>
+      <ul>
+        <li><b>Render-and-compare.</b> <code>fit_silhouette.py</code> renders a MuJoCo segmentation of the robot base, compares it with an outline the agent traced using a signed distance transform, and moves the camera with Powell's method. In my thread I described this loop as refitting object geometry; it refits the <em>camera</em>. It mostly bought bowl-rim alignment (rim error 44.7 → 4.2&nbsp;px² on one camera) at some cost in flange fit; silhouette IoU stayed at 0.84 / 0.87.</li>
+        <li><b>Joint bundle.</b> Both external cameras are refined together with shared unknowns (marker endpoints, a table corner, the bowl height) under rim, landmark and prior residuals.</li>
+      </ul>
+
+      <div class="code-label"><span>real2sim_ep0/fit_silhouette.py (trimmed)</span><span>render → compare → refit the camera</span></div>
+<pre><code><span class="c-n">sdf</span> = cv2.distanceTransform(<span class="c-n">1</span>-target, ...) - cv2.distanceTransform(target, ...)   <span class="c-c"># signed distance to traced outline</span>
+<span class="c-k">def</span> <span class="c-f">fun</span>(x):
+    T, K = unpack(x)                                    <span class="c-c"># rotation vector, translation, focal</span>
+    mujoco.mj_forward(m, a); ren.update_scene(a, camera=cam, scene_option=opt)
+    mask = np.isin(ren.render()[:,:,<span class="c-n">0</span>], ids)               <span class="c-c"># segmentation of robot base links</span>
+    silhouette = np.sum(np.maximum((mask - target)*sdf, <span class="c-n">0</span>)) / target.sum()
+    point = np.mean(np.linalg.norm(project(p, T, K)[<span class="c-n">0</span>] - uv, axis=<span class="c-n">1</span>)**<span class="c-n">2</span>)     <span class="c-c"># flange marks</span>
+    rim = np.mean(cKDTree(project(rim_pts, T, K)[<span class="c-n">0</span>]).query(RIM_MARKS)[<span class="c-n">0</span>]**<span class="c-n">2</span>)  <span class="c-c"># bowl rim</span>
+    <span class="c-k">return</span> silhouette + <span class="c-n">.015</span>*point + <span class="c-n">.08</span>*rim + <span class="c-n">.1</span>*((x[<span class="c-n">6</span>]-<span class="c-n">535</span>)/<span class="c-n">40</span>)**<span class="c-n">2</span>
+fit = minimize(fun, x0, method=<span class="c-s">'Powell'</span>, options={<span class="c-s">'maxiter'</span>: <span class="c-n">16</span>})</code></pre>
+
+      <p>Final numbers for ep0: bowl-rim error 1.5 / 2.0&nbsp;px and held-out flange error 10.7 / 13.4&nbsp;px at 1280×720. One caveat: the held-out flange pixel was re-marked once after the first fit showed large errors (with the original marks the held-out error would be 32.6 / 57.7&nbsp;px), so treat "held-out" as optimistic. For ep2 the logged extrinsics were already good; refining them jointly with seven named faucet and sink landmarks moved them only 9–24&nbsp;mm. For YAM, which had no extrinsics, the agent marked the two wrist-camera mounts in the head image at six frames and fitted the head camera (2.41&nbsp;px held-out). It then fitted each wrist camera's hand–eye transform from SIFT matches between head and wrist images, intersected with an assumed table plane (held-out median 13.0 / 5.2&nbsp;px).</p>
+
+      <h3 id="assets">Sim-ready assets from landmarks and contours</h3>
+
+      <p>No CAD came from the video. Every task object is a parametric shape whose parameters the agent fitted to landmarks and contours it marked across views, with every camera agreeing on one 3D pose:</p>
+      <ul>
+        <li><b>ep0 bowl:</b> a 3D rim circle fitted to rim points from three wrist frames (the moving wrist gives metric depth): radius 8.34&nbsp;cm, height 6.56&nbsp;cm. Visual mesh: a lathe profile revolved at 96 segments, watertight. Collision: 160 convex wedges plus a bottom cylinder, so the cavity stays open.</li>
+        <li><b>ep0 marker:</b> endpoints triangulated from two pre-grasp wrist frames; a free-jointed cylinder, 7.5&nbsp;mm × 12.9&nbsp;cm, 18&nbsp;g (assumed).</li>
+        <li><b>ep2 sink and faucet:</b> a rounded-rectangle basin fitted to rim points in three views (0.277 × 0.360&nbsp;m) with 288 convex collision pieces; a procedural faucet whose lever loop is 21 small capsules, so the opening stays open; a passive hinge (0–0.72&nbsp;rad, 120&nbsp;g lever, 0.10&nbsp;N·m dry friction, all assumed).</li>
+        <li><b>YAM:</b> three microphones, a shock mount, two holders and a stand. The holders are rigid concave proxies, which matters later.</li>
+      </ul>
+
+      <figure class="numbered wide">
+        <img src="media/r2s_agent_landmarks_and_fits.jpg" alt="Four panels: robot-base silhouette refit, wrist-view bowl rim circle and marker endpoints, sink rim fit, named faucet landmarks" loading="lazy">
+        <figcaption>What the agent fitted against: outlines and landmarks it marked itself in each view, all explained by one shared 3D scene. Some tiles show intermediate stages.</figcaption>
+      </figure>
+
+      <h3 id="physics">Physics: no welds, and a false positive it caught</h3>
+
+      <p>Replay uses MuJoCo with a 1&nbsp;ms timestep. The recorded joint positions are smoothed with a clamped cubic spline and tracked with a torque-limited PD controller plus bias compensation, clipped to the Franka's limits:</p>
+
+      <div class="math-block">$$ \begin{aligned} \tau &= \operatorname{clip}\bigl(\,b(q,\dot q) + K_p(q^\star - q) + K_d(\dot q^\star - \dot q),\; \pm\tau_{\max}\bigr), \\ \tau_{\max} &= [87, 87, 87, 87, 12, 12, 12]\ \text{N·m}. \end{aligned} $$</div>
+
+      <p>The gripper follows its measured opening. There are no welds and no scripted object poses: the marker and the lever move only because fingers push them. That distinction is the whole point. You can make a convincing replay by animating objects directly, and it proves nothing about physical feasibility.</p>
+
+      <p>Two moments from the logs show the agent treating the simulator as something to interrogate, not just run:</p>
+      <ul>
+        <li><b>Penetration.</b> ep0's first replay had 10.3&nbsp;mm peak penetration. The agent stiffened contacts (solref, solimp) and raised solver iterations; the next run showed 1.52&nbsp;mm and the final nominal run 1.42&nbsp;mm.</li>
+        <li><b>A success that wasn't.</b> ep2's first replay passed: the lever ended at 41.4°. But the logged contact time was 0.0&nbsp;s. The lever had sagged under gravity from about 1.7&nbsp;s, long before the gripper arrived. The agent stiffened the hinge's dry-friction constraint and, more interestingly, rewrote its own success test so the same mistake could not pass again:</li>
+      </ul>
+
+      <div class="code-label"><span>real2sim_ep2/simulate.py</span><span>added after the zero-contact "success"</span></div>
+<pre><code>result[<span class="c-s">'pre_interaction_drift_deg'</span>] = float(np.degrees(np.max(abs(arr[arr[:,<span class="c-n">0</span>]&lt;<span class="c-n">13</span>,<span class="c-n">1</span>] - initial))))
+result[<span class="c-s">'task_rotation_achieved'</span>] = bool(arr[-<span class="c-n">1</span>,<span class="c-n">1</span>] &gt; <span class="c-n">.55</span> <span class="c-k">and</span> contact_time &gt; <span class="c-n">.03</span>
+                                      <span class="c-k">and</span> result[<span class="c-s">'pre_interaction_drift_deg'</span>] &lt; <span class="c-n">2</span>)</code></pre>
+
+      <p>On the rerun the lever stays at 0.0° until the gripper reaches it at about 17&nbsp;s, then rotates to 40.0° with 0.2&nbsp;s of finger contact. The image-based estimate of the recorded final angle is 37.8°, and the lever-tip error is 4.6&nbsp;mm.</p>
+
+      <figure class="numbered wide">
+        <div class="grid-2" data-sync>
+          <div class="panel"><video data-autoplay muted loop playsinline preload="none" poster="media/r2s_ep0_marker_comparison.jpg" src="media/r2s_ep0_marker_comparison.mp4"></video><div class="sub">DROID ep0: marker out of the bowl</div></div>
+          <div class="panel"><video data-autoplay muted loop playsinline preload="none" poster="media/r2s_ep2_faucet_comparison.jpg" src="media/r2s_ep2_faucet_comparison.mp4"></video><div class="sub">DROID ep2: faucet lever</div></div>
+        </div>
+        <figcaption>Recorded episodes (left column of each) and the agent's reconstructions (right), rendered through its fitted cameras: two external views and the wrist view. Objects move only through simulated contact. In ep0 the marker lands about 13&nbsp;cm from where the recording puts it, and the later roll off the counter is not reproduced. ep2 models the lever, not water or a valve.</figcaption>
+      </figure>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Check</th><th>DROID ep0</th><th>DROID ep2</th></tr></thead>
+          <tbody>
+            <tr><td>Task under contact-only dynamics</td><td><span class="up">✓</span> lifted, carried, released, stays on counter</td><td><span class="up">✓</span> lever 40.0° (image estimate 37.8°)</td></tr>
+            <tr><td>Placement error</td><td>13.3 cm from triangulated placement</td><td>lever tip 4.6 mm</td></tr>
+            <tr><td>Arm tracking RMS</td><td>0.00048 rad</td><td>0.00039 rad</td></tr>
+            <tr><td>Peak penetration</td><td>1.42 mm</td><td>0.055 mm</td></tr>
+            <tr><td>Image alignment</td><td>rim 1.5 / 2.0 px; held-out flange 10.7 / 13.4 px</td><td>static landmarks 3.7 / 4.2 px</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3 id="params">What it did, and did not do, with physical parameters</h3>
+
+      <p>My thread said the agent "tunes [mass, inertia, friction] against the video, then sweeps them". Going back through the logs, that overstates it, and I want to be precise because this is the part people asked about most.</p>
+
+      <p>Every final physical value is the one the agent first assumed: marker 18&nbsp;g, lever 120&nbsp;g, hinge friction 0.10&nbsp;N·m, microphone masses 0.22 / 0.12 / 0.23&nbsp;kg. Physical code exposed these as arguments, and the agent ran trials that changed them. Only two of those trials tried to reduce a real–sim mismatch: lower marker–table friction and rolling resistance, to reproduce the marker's later roll off the counter. Neither reproduced it, and neither was adopted. The rest were sensitivity tests (heavier marker, stiffer hinge, 3&nbsp;mm offsets, a halved timestep). The "27 runs" in my thread is a different experiment: a 3×3×3 grid over one microphone's start position and the gripper's closing time on the bimanual task, searching for any grasp that lifts it. One of 27 did.</p>
+
+      <figure class="numbered wide">
+        <img src="media/r2s_param_trials.png" alt="Three panels: ep0 marker end positions for seven trials versus the recorded placement; ep2 final lever angle and peak force for four trials; YAM 27-run grasp grid with one lift" loading="lazy">
+        <figcaption>Everything the agent varied in simulation. ep0: no trial reproduces the recorded placement. ep2: success barely moves with hinge friction, although peak contact force does (11 → 29&nbsp;N under a 3&nbsp;mm offset). YAM: 27 start-pose and timing variants, one lift. Mass and friction stayed at their assumed values.</figcaption>
+      </figure>
+
+      <p>Then, after the reconstructions were done, I asked the agent for a retrospective on its parameter experiments. That code review turned up two defects that invalidate earlier trials:</p>
+      <ol>
+        <li>The heavy-marker trial scaled body mass and inertia after model compilation without calling <code>mj_setConst</code>, so derived quantities (subtree mass, inverse weights) stayed stale. The "30&nbsp;g marker" run mostly simulated an 18&nbsp;g marker.</li>
+        <li>MuJoCo combines two geoms' friction coefficients by element-wise maximum unless an explicit contact pair overrides them. Lowering the marker's friction from 1.0 to 0.6 therefore left finger–marker friction at 1.2. The "low-friction grasp" never had low friction.</li>
+      </ol>
+      <p>Both are easy mistakes and hard to notice, and I am glad it found them. But the honest framing is: <em>agent-directed sensitivity testing</em>, with no parameter identified, and the audit happened because I asked for it. The term "agentic physical-parameter ID" in my thread was mine; before I introduced it, the agent had called its own work "not full parameter identification".</p>
+
+      <h3 id="mics">Where it broke: three microphones</h3>
+
+      <p>The YAM task is bimanual and long (95&nbsp;s): pick each of three microphones, hand some off between arms, and press them into holders. The agent calibrated the cameras, built the assets, and fitted a kinematic reference in which all three microphones end up mounted. That reference looks right from all three cameras. Then it ran the physics, in four full variants (position servos, torque-limited PD with gravity feedforward, the recorded gripper action instead of the measured opening, and a shifted start pose). <b>None of the four kept any microphone mounted.</b></p>
+
+      <figure class="numbered wide">
+        <video data-autoplay muted loop playsinline preload="none" poster="media/r2s_mic_kinematic_vs_dynamics.jpg" src="media/r2s_mic_kinematic_vs_dynamics.mp4"></video>
+        <figcaption>Head camera, 4× speed. Left: the original. Middle: the agent's fitted reconstruction, with object poses written frame by frame. Right: the same robot motion under contact dynamics. None of the three microphones ends up mounted.</figcaption>
+      </figure>
+
+      <p>The agent's diagnosis, which I agree with:</p>
+      <ul>
+        <li><b>Snap-fit retention cannot be expressed.</b> The holders are rigid concave shapes. A real clip relies on compliance, preload and retention force, none of which a rigid contact model represents. In the agent's words, the proxy "may need a compliant mechanism, not just parameter tuning".</li>
+        <li><b>Contact geometry is not resolved.</b> The kinematic reference that looks right interpenetrates collision proxies by up to 29.6&nbsp;mm. Looking aligned is not the same as having a valid grasp.</li>
+        <li><b>Tracking breaks locally.</b> The median hand error is sub-millimetre, but the right hand peaks at 83&nbsp;mm where a joint saturates near a forearm–wrist collision.</li>
+      </ul>
+
+      <p>What I appreciated most is that the agent never let the good-looking video stand in for a physical result. Every frame of the fitted reconstruction is stamped "FITTED 3D | not physics-validated", and early in the run it wrote that it would "report any assistance needed rather than count it as a contact-only success". It also corrected its own wrong diagnoses along the way. It first blamed a reversed gripper mapping; after measuring the simulated finger pads it reverted that, and found the microphone proxies were too thin.</p>
+
+      <figure class="numbered">
+        <video data-autoplay muted loop playsinline preload="none" poster="media/r2s_mic_fitted_reference_clip.jpg" src="media/r2s_mic_fitted_reference_clip.mp4"></video>
+        <figcaption>The fitted YAM reconstruction from the head and both wrist cameras, 34–54&nbsp;s. Visually close, but this is kinematic playback, not physics.</figcaption>
+      </figure>
+
+      <h3 id="consistency">A note on multi-view consistency</h3>
+
+      <p>One thing surprised me, and I should label it as my own observation rather than a result of this work. I have tried a number of 3D reconstruction and real2sim methods on DROID and on our bimanual data, including VGGT-Omega and MapAnything. None held objects consistent across views on these episodes, and none gave a better result than the agent's videos. The mechanism behind the agent's consistency is visible in its code: it never predicts per-view geometry. It fits one shared scene, one pose per object, and makes every camera agree with it. That is old-fashioned bundle adjustment, assembled on demand. It does not guarantee accuracy (the microphone masks show the two can come apart), but it rules out contradictory views by construction.</p>
+
+      <h2 id="dexterity"><span class="num">3</span>Part II: dexterous retargeting from video</h2>
+
+      <p>The second experiment removed the robot. The agent got only video, with no states, actions, object poses or camera calibration, and was asked to produce a <em>physical</em> replay on Wuji dexterous hands: each hand has 20 actuated finger joints with native torque limits of 0.15–0.65&nbsp;N·m. Since there is no arm, the agent added six force-limited wrist degrees of freedom per hand as a stand-in. Same agent (<code>gpt-6-astra</code>), MuJoCo 3.4 for physics, Blender for rendering.</p>
+
+      <figure class="diagram numbered wide">
+        <div class="frame">
+          <svg viewBox="0 0 980 300" role="img" aria-label="Dexterous retargeting pipeline: video goes to object real2sim and a hand reference; bounded IK retargets to 26 degrees of freedom per hand; task-critical windows set object-frame contact targets; a physics search over controller parameters runs full replays and validators, looping back on failure. Human inputs, shown dashed, were the Wuji model, the event-level objective for the cube, and MANO hands plus a MapAnything point cloud for the serving video.">
+            <defs>
+              <marker id="d-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-faint"/></marker>
+              <marker id="d-arr-r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-red"/></marker>
+              <marker id="d-arr-v" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-violet"/></marker>
+            </defs>
+            <rect x="20" y="100" width="110" height="66" rx="10" class="box-blue"/><text x="75" y="130" text-anchor="middle" class="t-ink" font-size="14" font-weight="700">video</text><text x="75" y="150" text-anchor="middle" class="t-faint" font-size="11.5">no states/actions</text>
+            <rect x="165" y="50" width="170" height="66" rx="10" class="box"/><text x="250" y="76" text-anchor="middle" class="t-ink" font-size="13.5" font-weight="700">object real2sim</text><text x="250" y="96" text-anchor="middle" class="t-faint" font-size="11.5">cube state / bowl, spoon</text>
+            <rect x="165" y="150" width="170" height="66" rx="10" class="box"/><text x="250" y="176" text-anchor="middle" class="t-ink" font-size="13.5" font-weight="700">hand reference</text><text x="250" y="196" text-anchor="middle" class="t-faint" font-size="11.5">scripted tips / MANO</text>
+            <rect x="370" y="100" width="150" height="66" rx="10" class="box"/><text x="445" y="126" text-anchor="middle" class="t-ink" font-size="13.5" font-weight="700">bounded IK</text><text x="445" y="146" text-anchor="middle" class="t-faint" font-size="11.5">26 DoF per hand</text>
+            <rect x="555" y="100" width="170" height="66" rx="10" class="box-orange"/><text x="640" y="122" text-anchor="middle" class="t-ink" font-size="13.5" font-weight="700">task-critical windows</text><text x="640" y="142" text-anchor="middle" class="t-faint" font-size="11.5">object-frame contact</text><text x="640" y="157" text-anchor="middle" class="t-faint" font-size="11.5">targets on the IK pose</text>
+            <rect x="760" y="100" width="200" height="66" rx="10" class="box-green"/><text x="860" y="122" text-anchor="middle" class="t-ink" font-size="13.5" font-weight="700">physics search + replay</text><text x="860" y="142" text-anchor="middle" class="t-faint" font-size="11.5">grids / differential evolution,</text><text x="860" y="157" text-anchor="middle" class="t-faint" font-size="11.5">full replay from t = 0, validators</text>
+            <path d="M130 120 L165 90" class="edge" marker-end="url(#d-arr)"/>
+            <path d="M130 146 L165 176" class="edge" marker-end="url(#d-arr)"/>
+            <path d="M335 90 L370 120" class="edge" marker-end="url(#d-arr)"/>
+            <path d="M335 176 L370 146" class="edge" marker-end="url(#d-arr)"/>
+            <path d="M520 133 L555 133" class="edge" marker-end="url(#d-arr)"/>
+            <path d="M725 133 L760 133" class="edge" marker-end="url(#d-arr)"/>
+            <path d="M860 100 C 860 40, 640 40, 640 100" class="edge-red" marker-end="url(#d-arr-r)"/>
+            <text x="750" y="34" text-anchor="middle" class="t-red" font-size="12" font-weight="600">agent reads the failure, edits code</text>
+            <!-- human inputs -->
+            <rect x="165" y="244" width="170" height="40" rx="9" fill="none" class="s-after dash" stroke-width="1.6" style="stroke:var(--violet)"/><text x="250" y="269" text-anchor="middle" class="t-violet" font-size="12.5" font-weight="600">MANO + MapAnything (rice)</text>
+            <rect x="370" y="244" width="150" height="40" rx="9" fill="none" stroke-width="1.6" style="stroke:var(--violet)" stroke-dasharray="5 4"/><text x="445" y="269" text-anchor="middle" class="t-violet" font-size="12.5" font-weight="600">Wuji hand MJCF</text>
+            <rect x="555" y="244" width="170" height="40" rx="9" fill="none" stroke-width="1.6" style="stroke:var(--violet)" stroke-dasharray="5 4"/><text x="640" y="269" text-anchor="middle" class="t-violet" font-size="12.5" font-weight="600">"match events" (cube)</text>
+            <path d="M250 244 L250 216" class="edge-violet dash" marker-end="url(#d-arr-v)"/>
+            <path d="M445 244 L445 166" class="edge-violet dash" marker-end="url(#d-arr-v)"/>
+            <path d="M640 244 L640 166" class="edge-violet dash" marker-end="url(#d-arr-v)"/>
+            <text x="900" y="268" text-anchor="end" class="t-violet" font-size="12">dashed violet = supplied by me</text>
+          </svg>
+        </div>
+        <figcaption>The retargeting pipeline, merged across the two tasks. The agent built every solid box itself. The dashed inputs are the substantive help I gave: the robot hand model, an event-level objective for the cube, and an estimated hand pose plus point cloud for the serving video.</figcaption>
+      </figure>
+
+      <h3 id="cube">The Rubik's cube</h3>
+
+      <p><b>Source.</b> An 18-second clip of cube manipulation from Genesis's Gene 26.5 demo. I described it in my thread as a human hand; looking at it again, the source hands are gloved robot hands, labelled as an autonomous rollout. That makes this a robot-to-robot re-enactment on a different hand, which I think is still a fair test of physical retargeting, but it is not "human video".</p>
+
+      <div class="prompt">
+        <div class="bar"><i></i><i></i><i></i><span>Prompt for the cube (paths shortened)</span></div>
+        <div class="body">…/rubik_clips/clips/genesis_rubiks_04-22.mp4 can you try real2sim and physical retarget from this video, so that: 1. use wuji dexterous hand from Left hand (…/left.xml) - Right hand (…/right.xml). to rotate a rubik cube 2.you can use blender at … as a tool 3. for the physical replay, you can leverage mujoco as a physical engine 4.for the replay, you need to keep the rubik cube rotation in the sim always corresponds to the video, especially for the block colors consistency</div>
+      </div>
+
+      <p><b>Recovering the cube's state.</b> The agent found an existing hand-tracking run on this clip, judged it unreliable on robot gloves, and dropped it. Instead it built the cube's trajectory directly. It wrote a script to produce gridded crops, read the corner pixels of seven anchor frames by eye, solved anchor poses with PnP (assuming a 65&nbsp;mm cube and a 2,200&nbsp;px focal length), tracked up to 160 features per anchor with optical flow (forward–backward checked, glove pixels rejected by colour), and fitted root pose plus the active layer's angle per frame. The sequence is U U R L U. It observed 39 stickers and completed the 15 hidden ones to <em>a</em> legal cube state, checked with a Kociemba solver; the completion is not unique.</p>
+
+      <p><b>Modelling the cube.</b> A Rubik's cube is hard to simulate. The agent built a sequence-specific nested-rotor mechanism with internal cubie contacts disabled. Inactive layers are latched; a layer is released inside its turn window and re-latched at whatever angle it physically reached. It also lightened the cube (50&nbsp;g instead of 106.5) and cut layer resistance about 10–20×, after I suggested making the cube physically easier.</p>
+
+      <p><b>How it got there.</b> This is where my thread was most wrong. I wrote that the cube "took three turns" and that "all I said was resume and try your best". The session actually has twelve user turns, and four of them were substantive steering before the first contact-only success:</p>
+
+      <figure class="diagram numbered wide">
+        <div class="frame">
+          <svg viewBox="0 0 980 330" role="img" aria-label="Timeline of the cube session. Turn 1 assisted replay. Turn 2 lighter cube, wrist pinch rejected. Turn 3 finger-only motion turns the layer the wrong way. Turn 4 failure diagnosis. Turn 5, after I relaxed the objective to event level, the first two unassisted turns. Turns 6 to 9 visualization. Turn 10, a goal to try harder, gives the third turn via differential evolution. Turn 12 a fourth-turn attempt hits a cache bug and a usage limit.">
+            <!-- time axis: total ~171 min mapped to 900px => 5.26 px/min; start x=40 -->
+            <g font-size="11.5" class="t-faint">
+              <text x="40" y="300">0</text><text x="303" y="300" text-anchor="middle">50 min</text><text x="566" y="300" text-anchor="middle">100</text><text x="829" y="300" text-anchor="middle">150</text>
+            </g>
+            <line x1="40" y1="282" x2="950" y2="282" class="axis"/>
+            <!-- blocks y=150..200 -->
+            <g>
+              <title>Turn 1 (51.5 min): first replay, constraint-assisted (a moving weld on the cube core); the agent says so</title>
+              <rect x="40" y="150" width="269" height="50" rx="6" class="box-orange"/><text x="174" y="180" text-anchor="middle" class="t-ink" font-size="12.5" font-weight="600">1 · assisted replay</text>
+            </g>
+            <g><title>Turn 2 (31.4 min): I suggest a lighter cube; parameters alone fail 19/19; the agent invents a wrist-driven pinch</title>
+              <rect x="311" y="150" width="163" height="50" rx="6" class="box-orange"/><text x="392" y="180" text-anchor="middle" class="t-ink" font-size="12.5" font-weight="600">2 · wrist pinch</text></g>
+            <g><title>Turn 3 (28.7 min): I reject the pinch and ask for video-like finger motion; contact-only result +1.85° vs −90°</title>
+              <rect x="476" y="150" width="149" height="50" rx="6" class="box-red"/><text x="550" y="180" text-anchor="middle" class="t-ink" font-size="12.5" font-weight="600">3 · wrong way</text></g>
+            <g><title>Turn 4 (7.4 min): "what's the failure reason?" — the agent diagnoses its own contact planning</title>
+              <rect x="627" y="150" width="37" height="50" rx="6" class="box"/><text x="645" y="180" text-anchor="middle" class="t-ink" font-size="12.5" font-weight="600">4</text></g>
+            <g><title>Turn 5 (23.7 min): I relax the objective to event level; first two unassisted turns, −88.7° and −91.4°</title>
+              <rect x="666" y="150" width="123" height="50" rx="6" class="box-green"/><text x="727" y="180" text-anchor="middle" class="t-ink" font-size="12.5" font-weight="600">5 · 2 turns</text></g>
+            <g><title>Turns 6–9 (14.7 min): visualization only, physics hash-checked unchanged</title>
+              <rect x="791" y="150" width="76" height="50" rx="6" class="box"/><text x="829" y="180" text-anchor="middle" class="t-faint" font-size="12">6–9 viz</text></g>
+            <g><title>Turn 10 (7.8 min, low effort): "try as harder as you can" — differential evolution finds the third turn, −89.9°</title>
+              <rect x="869" y="150" width="41" height="50" rx="6" class="box-green"/><text x="889" y="180" text-anchor="middle" class="t-ink" font-size="12.5" font-weight="700">10</text></g>
+            <g><title>Turns 11–12 (6.2 min): render; a fourth-turn attempt hits a cache bug, then the usage limit</title>
+              <rect x="912" y="150" width="33" height="50" rx="6" class="box"/><text x="928" y="180" text-anchor="middle" class="t-faint" font-size="11">11–12</text></g>
+            <!-- my prompts above -->
+            <g font-size="12">
+              <text x="40" y="28" class="t-violet" font-weight="700">my message</text>
+              <path d="M311 150 L311 60" class="edge-violet dash"/><text x="315" y="56" class="t-violet">"lighter cube?"</text>
+              <path d="M476 150 L476 86" class="edge-violet dash"/><text x="480" y="82" class="t-violet">"use finger motion like the video"</text>
+              <path d="M627 150 L627 112" class="edge-violet dash"/><text x="560" y="108" class="t-violet">"failure reason?"</text>
+              <path d="M666 150 L666 134" class="edge-violet dash"/><text x="640" y="130" class="t-violet" font-weight="700">"keep the events the same"</text>
+              <path d="M869 150 L869 60" class="edge-violet dash"/><text x="865" y="40" text-anchor="end" class="t-violet">/goal "try as harder as you can"</text>
+            </g>
+            <!-- results below -->
+            <g font-size="12" class="t-soft">
+              <text x="174" y="224" text-anchor="middle">weld on the cube core</text>
+              <text x="392" y="224" text-anchor="middle">89°, 90° by wrist</text>
+              <text x="550" y="224" text-anchor="middle">+1.85° vs −90°</text>
+              <text x="727" y="224" text-anchor="middle" class="t-green" font-weight="700">−88.7°, −91.4°</text>
+              <text x="889" y="244" text-anchor="middle" class="t-green" font-weight="700">−89.9°</text>
+              <text x="889" y="262" text-anchor="middle" class="t-faint" font-size="11">DE, 278 evals</text>
+            </g>
+          </svg>
+        </div>
+        <figcaption>The cube session, block widths proportional to agent time (171 minutes in total, 3 h 56 min of wall clock). The first contact-only turns came right after I relaxed the objective from frame-by-frame reproduction to matching events: which faces face the camera, and when. The third turn came from a no-hints "try harder" goal, in about eight minutes at low reasoning effort.</figcaption>
+      </figure>
+
+      <p>The key step was mine. In turn 5 I wrote: "you don't need to get exact frame-by-frame reproduction. just rough similar finger motion, and keep the event the same (like, at one time, which faces are facing to the camera; the angle doesn't need to be exact same)." The agent turned that into a written objective with acceptance criteria of its own choosing:</p>
+      <ul>
+        <li>each turn ends within 15° of its endpoint;</li>
+        <li>cube root orientation error ≤ 35°;</li>
+        <li>the set of camera-facing faces matches at each event;</li>
+        <li><b>zero assistance</b>: no weld, external force or layer motor.</li>
+      </ul>
+      <p>It then retargeted one event at a time. For each layer turn it set fingertip targets in the cube's frame, with the turning finger's target rotating with the layer over 31 steps. Each step is a bounded IK solve over 26 DoF per hand, with the palm held near its pre-turn pose plus pad-normal and penetration terms. It ran a small physics sweep from the saved state of the previous accepted event; every accepted prefix becomes immutable for the next. Two turns came out of that directly.</p>
+
+      <p>The third turn is the part I find most impressive. After I set the goal "try as harder as you can to achieve more successful turns", with no other hints, the agent realized the third turn needed the <em>other</em> hand to take the turning role. Twenty-one hand-built configurations failed. So it set up differential evolution over 12 residuals around the IK reference: six wrist offsets (±15&nbsp;mm), four distal thumb and index joint offsets (±0.65&nbsp;rad) and two contact-feedback gains, each candidate replayed from the saved two-turn state. It took 278 evaluations, then a short refinement, then a full replay from t = 0 to accept it.</p>
+
+      <div class="code-label"><span>rubik_real2sim/event_retarget/search_third.py (trimmed)</span><span>score and search for the third turn</span></div>
+<pre><code><span class="c-k">for</span> frame <span class="c-k">in</span> range(<span class="c-n">395</span>, <span class="c-n">642</span>):                       <span class="c-c"># resume from the verified two-turn state</span>
+    ...
+    <span class="c-k">if</span> err &gt; <span class="c-n">.09</span> <span class="c-k">or not</span> np.isfinite(d.qpos).all(): <span class="c-k">return</span> <span class="c-n">20.</span> + (<span class="c-n">10.7</span> - t)   <span class="c-c"># dropped cube</span>
+angle = abs(d.qpos[r.layer[<span class="c-n">2</span>]] + np.pi/<span class="c-n">2</span>)
+score = angle + <span class="c-n">8</span>*max(<span class="c-n">0</span>, maxpos-<span class="c-n">.015</span>) + <span class="c-n">1.5</span>*max(<span class="c-n">0</span>, maxrot-<span class="c-n">.45</span>)
+bounds = [(-<span class="c-n">15</span>,<span class="c-n">15</span>)]*<span class="c-n">6</span> + [(-<span class="c-n">.65</span>,<span class="c-n">.65</span>)]*<span class="c-n">4</span> + [(<span class="c-n">0</span>,<span class="c-n">6</span>)]*<span class="c-n">2</span>        <span class="c-c"># wrist mm, distal joints rad, feedback gains</span>
+result = differential_evolution(evaluate, bounds, popsize=<span class="c-n">4</span>, maxiter=<span class="c-n">5</span>, workers=pool.map, seed=<span class="c-n">42</span>)
+report = evaluate(result.x, <span class="c-k">True</span>)                  <span class="c-c"># a full replay from t=0 is what gets accepted</span></code></pre>
+
+      <figure class="numbered">
+        <video data-autoplay muted loop playsinline preload="none" poster="media/dex_cube_three_turns_sim.jpg" src="media/dex_cube_three_turns_sim.mp4"></video>
+        <figcaption>Two Wuji hands turn three layers of a simulated cube (−88.7°, −91.4°, −89.9°) through finger contact alone: no cube support, welds or layer motors. Rendered at 1.3× visual scale; physics uses a 65&nbsp;mm, 50&nbsp;g cube. The sim is time-warped relative to the source (events at 4.3 / 6.6 / 10.7&nbsp;s vs. 3.8 / 5.3 / 8.7&nbsp;s).</figcaption>
+      </figure>
+
+      <figure class="numbered wide">
+        <img src="media/dex_cube_iterations.jpg" alt="Three simulation stills: a wrist-driven pinch, a finger sweep pushing the layer the wrong way, and the accepted finger sweep" loading="lazy">
+        <figcaption>Three attempts at the first turn: a wrist-driven pinch (rejected by me as unlike the video), a finger sweep that pushes the layer the wrong way, and the accepted sweep after the objective was relaxed to event-level matching.</figcaption>
+      </figure>
+
+      <p>Final numbers for the accepted three-turn replay: completed-turn error ≤1.39°, cube root error ≤14.2&nbsp;mm / 14.2°, peak penetration 2.92&nbsp;mm, contact fraction 1.0 / 0.99, mean normal force about 3 / 2&nbsp;N. That is 3 of the clip's 5 layer turns; the final reorientation is missing. A fourth-turn attempt failed from a cache-boundary bug the agent found itself, and then the session hit its usage limit. Before the turn-5 relaxation, its own failure analysis is worth quoting: "My methodological mistake was fitting fingertip positions to an already-moving reference cube…"</p>
+
+      <h3 id="rice">The egocentric serving video</h3>
+
+      <p><b>Source.</b> A 26.6&nbsp;s egocentric video: the left hand moves a bowl from a saucer to the table, while the right hand lifts a wooden spoon from a rice cooker, tips it over the bowl, and returns it. (No rice is visible or simulated.) My prompt offered a relaxation up front: physically retarget the hands so objects follow their observed trajectories, "or, relax the constraint, to at least at the physical replay complete the tasks shown in the video".</p>
+
+      <p><b>How it progressed.</b> This task took five build turns and about four hours of agent time, and the inputs changed along the way:</p>
+      <ol>
+        <li><b>Turn 1 (48 min):</b> a task-level replay with the agent's own proxy hands, scene and waypoints set by inspecting the video.</li>
+        <li><b>Turn 2 (23 min):</b> I pointed it at the Wuji hand model. The task passes, but the object paths don't match the video (carry RMSE 0.22&nbsp;m even after the best similarity alignment).</li>
+        <li><b>Turn 4 (70 min):</b> I raised the bar to follow the video's trajectories, appearance and finger motion. The agent installed MediaPipe's hand landmarker and pycolmap on its own, ran masked structure-from-motion over 160 views, and got the bowl to 11&nbsp;mm RMS against its own inferred reference. Finger joints were still about 30° off during contact.</li>
+        <li><b>Turn 5 (108 min):</b> I supplied a bimanual MANO<a class="cite" href="#ref-2">[2]</a> hand-pose sequence and a MapAnything<a class="cite" href="#ref-3">[3]</a> metric point cloud from our lab pipeline. This is the final result. It is assisted, and I would not call it autonomous.</li>
+      </ol>
+
+      <figure class="numbered wide">
+        <video data-autoplay muted loop playsinline preload="none" poster="media/dex_rice_turn_progression.jpg" src="media/dex_rice_turn_progression.mp4"></video>
+        <figcaption>The same video across agent turns, time-aligned: the source; turn 2, the first Wuji run in an agent-estimated scene; turn 4, MediaPipe hands with an SfM camera; turn 5, with the supplied MANO and MapAnything cloud. The first Wuji run already completes the task. Matching the video took a fidelity request and finally supplied inputs.</figcaption>
+      </figure>
+
+      <p><b>The final method.</b></p>
+      <ul>
+        <li><b>Scene.</b> The MapAnything cloud (metric, gravity-aligned) defines the world, but it is only rendered. Collision geometry is fitted planes, a cooker shell from rim points, and a parametric bowl (88&nbsp;g) and spoon (19.5&nbsp;g).</li>
+        <li><b>Objects.</b> The bowl comes from mask rays and depth from its apparent diameter, calibrated at the stationary start and end. The spoon comes from flow-tracked keypoints, plus MANO contact evidence and support and clearance terms. These are inferred references, not ground truth.</li>
+        <li><b>Kinematic retarget.</b> Per frame, bounded least squares over 6 wrist + 20 finger joints per hand. MANO's PIP, DIP and fingertip landmarks are Cartesian targets (weights 45 / 55 / 100), since human and robot hands share no joint topology. Fingertip RMSE is 3–6&nbsp;mm.</li>
+        <li><b>Contacts.</b> Inside hand-timed contact windows, the thumb and index pads at the IK pose are moved into the object's frame and snapped onto the object (the bowl wall, or opposed points on the spoon handle). A contact term weighted 500 × a smooth window then dominates the landmark terms. Outside the windows, the IK simply tracks the hand pose.</li>
+        <li><b>Controller.</b> 1&nbsp;kHz position control with integral object-position feedback into the wrist targets. After a grasp-capture time (5.8&nbsp;s for the bowl), the wrist follows the object through the stored hand-to-object transform and the fingers hold the captured posture plus a small squeeze. The right hand uses a canonical spoon grasp rather than MANO's fingers.</li>
+        <li><b>Search.</b> 19 small hand-written grids over controller parameters (113 trials kept). The agent read the metrics and chose; there is no scalar objective here. Only the cube used a real optimizer.</li>
+      </ul>
+
+      <div class="math-block">$$ \begin{aligned} \min_{q}\;\; & \textstyle\sum_{\ell} \bigl\| w_\ell\,(p_\ell(q) - \hat p_\ell(t)) \bigr\|^2 \\ +\; & \bigl\| 500\,\sigma(t)\,(p_{\text{pad}}(q) - c_{\text{obj}}(t)) \bigr\|^2 \;+\; \text{wrist and prior terms}, \end{aligned} $$</div>
+      <p class="table-note" style="margin-top:-.6em">σ(t) ∈ [0, 1] is a smoothstep window (3.4–20.3&nbsp;s for the left hand on the bowl, 8.5–12.6&nbsp;s for the right hand on the spoon); c<sub>obj</sub> are contact targets fixed in the object's frame.</p>
+
+      <figure class="diagram numbered wide">
+        <div class="frame">
+          <svg viewBox="0 0 980 230" role="img" aria-label="Timing of the serving replay from 0 to 25 seconds. Left hand: contact window 3.4 to 20.3 seconds, object feedback 4.8 to 20.1, grasp capture at 5.8, release at 20.4. Right hand: contact window 8.5 to 12.6, feedback 9.7 to 12.6, serve test 10.9 to 11.65, release at 12.95. MANO tracking ends at 21.06 seconds.">
+            <!-- x: 0s at 140, 25 s at 950 => 32.4 px/s -->
+            <g font-size="11.5" class="t-faint" text-anchor="middle">
+              <text x="140" y="214">0 s</text><text x="302" y="214">5</text><text x="464" y="214">10</text><text x="626" y="214">15</text><text x="788" y="214">20</text><text x="950" y="214">25</text>
+            </g>
+            <line x1="140" y1="198" x2="950" y2="198" class="axis"/>
+            <line x1="302" y1="20" x2="302" y2="198" class="grid"/><line x1="464" y1="20" x2="464" y2="198" class="grid"/><line x1="626" y1="20" x2="626" y2="198" class="grid"/><line x1="788" y1="20" x2="788" y2="198" class="grid"/>
+            <text x="128" y="58" text-anchor="end" class="t-ink" font-size="13" font-weight="700">left hand · bowl</text>
+            <text x="128" y="148" text-anchor="end" class="t-ink" font-size="13" font-weight="700">right hand · spoon</text>
+            <!-- left: contact 3.4-20.3 -->
+            <g><title>left hand contact window 3.4–20.3 s (contact weight ramps in and out)</title>
+              <rect x="250" y="36" width="548" height="16" rx="5" class="box-orange"/><text x="256" y="48" class="t-ink" font-size="11">contact window</text></g>
+            <g><title>object-position feedback into the left wrist, 4.8–20.1 s</title>
+              <rect x="296" y="58" width="496" height="12" rx="4" class="box-blue"/><text x="302" y="68" class="t-ink" font-size="10.5">object feedback</text></g>
+            <g><title>grasp capture at 5.8 s: wrist follows the bowl, fingers hold the captured posture</title>
+              <line x1="328" y1="28" x2="328" y2="84" class="edge-violet" stroke-width="2"/><text x="332" y="92" class="t-violet" font-size="11.5" font-weight="700">capture 5.8 s</text></g>
+            <g><title>left release at 20.4 s</title>
+              <line x1="801" y1="28" x2="801" y2="84" class="edge-red" stroke-width="2"/><text x="796" y="92" text-anchor="end" class="t-red" font-size="11.5" font-weight="700">release 20.4</text></g>
+            <!-- right: contact 8.5-12.6 -->
+            <g><title>right hand contact window 8.5–12.6 s</title>
+              <rect x="415" y="126" width="133" height="16" rx="5" class="box-orange"/></g>
+            <g><title>object-position feedback into the right wrist, 9.7–12.6 s</title>
+              <rect x="454" y="148" width="94" height="12" rx="4" class="box-blue"/></g>
+            <g><title>serve test window 10.9–11.65 s: spoon head inside the bowl radius, 4.5–16 cm above it, for at least 6 frames</title>
+              <rect x="493" y="164" width="24" height="12" rx="3" class="box-green"/><text x="522" y="174" class="t-green" font-size="11.5" font-weight="700">serve test</text></g>
+            <g><title>right release at 12.95 s</title>
+              <line x1="560" y1="118" x2="560" y2="180" class="edge-red" stroke-width="2"/><text x="564" y="134" class="t-red" font-size="11.5" font-weight="700">release 12.95</text></g>
+            <g><title>MANO hand tracking ends at 21.06 s</title>
+              <line x1="822" y1="22" x2="822" y2="198" class="edge dash"/><text x="828" y="18" class="t-faint" font-size="11">MANO ends 21.06 s</text></g>
+          </svg>
+        </div>
+        <figcaption>Where the "task-critical segments" actually are in the serving replay. Contact windows, feedback windows, the grasp-capture time and releases were all chosen by the agent by inspecting the video and its failures; they are hand-timed, not learned. Outside the orange windows the hands imitate the human; inside them, contact wins.</figcaption>
+      </figure>
+
+      <p><b>Validation.</b> The agent's own acceptance test (thresholds it chose) requires hand contact for over 95% of the carry windows, at least six frames with the spoon head over the bowl, the bowl back on the table, the spoon back on the cooker, and everything settled. The final run passes with 23 serving frames, full contact in both carry windows, and the bowl 3.2&nbsp;cm from its reference. The most convincing check is an ablation the agent wrote itself: with hand collisions disabled, the bowl moves 3×10⁻⁷&nbsp;m. Without the fingers, nothing happens. There are no object actuators, welds or external forces.</p>
+
+      <figure class="numbered wide">
+        <video data-autoplay muted loop playsinline preload="none" poster="media/dex_rice_four_view.jpg" src="media/dex_rice_four_view.mp4"></video>
+        <figcaption>Final serving replay. Top left: source. Top right: the physical replay on Wuji hands composited onto the reconstructed point cloud. Bottom: the simplified collision geometry that is actually simulated, from two cameras. The right hand's spoon grasp does not match the video.</figcaption>
+      </figure>
+
+      <figure class="numbered wide">
+        <img src="media/dex_rice_ik_vs_physics.jpg" alt="Four moments in the serving video: source frame, kinematic IK reference, and physical replay" loading="lazy">
+        <figcaption>Imitation vs. physics at four moments. The kinematic IK reference follows the human hand closely. In physics, the controller trades imitation for stable contact: fingers freeze into a captured grasp and the wrists follow the object. Physical fingertip error against MANO is 6.6&nbsp;cm (left) and 10.6&nbsp;cm (right).</figcaption>
+      </figure>
+
+      <h3 id="supplied">What I supplied, and what the agent did</h3>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th></th><th>Supplied by me</th><th>Done by the agent</th></tr></thead>
+          <tbody>
+            <tr><td>DROID ep0 / ep2</td><td>one prompt each; two bare "resume" after errors</td><td>sync, calibration, asset fitting, MJCF, controller, contact tuning, predicates, Blender rendering, validation report</td></tr>
+            <tr><td>YAM microphones</td><td>prompt + path to the station model</td><td>everything above; diagnosis of the physics failure; kept kinematic and physical results separate</td></tr>
+            <tr><td>Rubik's cube</td><td>Wuji model; "lighter cube?"; rejected the wrist pinch; asked for the failure reason; <b>relaxed the objective to events</b>; "try harder" goal</td><td>cube state from video, cube mechanism, event-wise IK, acceptance criteria, sweeps, the hand-role switch and DE for the third turn</td></tr>
+            <tr><td>Serving video</td><td>prompt offering semantic relaxation; Wuji model; a fidelity request; <b>MANO hands + MapAnything cloud</b></td><td>object recovery, scene primitives, IK, contact proposals, controller (41 flags, about one per failure fixed), grid searches, validators</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2 id="takeaways"><span class="num">4</span>What I take from this</h2>
+
+      <p><b>The simulator set the ceiling, not the agent.</b> The cleanest evidence is the microphones. The agent builds dynamics by calling MuJoCo, so a physical process MuJoCo cannot express is one the agent cannot reproduce. No amount of search recovers a snap-fit from a rigid contact model. The cube is the opposite case. It is hard to simulate faithfully, but the agent found a mechanism (latched rotors) that the simulator <em>can</em> express and that preserves what the task needs.</p>
+
+      <p><b>Simulation's value here is as a sandbox.</b> What made the agent effective was not that MuJoCo is an accurate model of the world. In the ways that mattered most, it isn't. It is that the simulator is cheap to run, resettable, and its state is explicit enough that a failure can be attributed to a cause. Contact time, penetration depth, joint saturation, object pose: all inspectable. That is how the agent caught a lever that "succeeded" with no contact, and why it could localize the microphone failure to retention rather than friction. A sandbox's weakness as a physics model and its strength as an environment for retrospection are separate properties, and we usually only evaluate the first.</p>
+
+      <p><b>My role shifted from method to objective.</b> On the cube, the decisive human input was not a technique; it was redefining what success meant (match events, not frames). On the serving video, it was better perception inputs. The agent filled in everything between. That is a different division of labour from writing a real2sim pipeline, and I think it is the honest way to describe what "end to end" meant here.</p>
+
+      <p><b>Why I care about this for robot learning.</b> If an agent can physically ground a video this way, there is a path from video to robot data, and past that to post-training environments: build the environment from the video, then let a policy practise in it many times. Danfei Xu's framing fits: human data is robot data in disguise. These two experiments reconstruct one observed motion each, which is far from a closed-loop policy that generalizes. OpenAI's cube work learned exactly that, with large-scale RL. But the bottleneck I saw was cost, time and simulator expressiveness, not whether an agent could do the engineering.</p>
+
+      <h2 id="limits"><span class="num">5</span>Limitations</h2>
+      <div class="callout caveat">
+        <span class="ct">What these results are not</span>
+        <ul>
+          <li><b>Not a policy.</b> Every result replays one recorded or observed motion. The dexterous controllers use privileged simulator state (object-pose feedback into the wrists) and do not generalize to new initial states. Nothing ran on hardware.</li>
+          <li><b>Not system identification.</b> No physical parameter was identified; masses and frictions are assumed, and two sensitivity trials were flawed.</li>
+          <li><b>Not only RGB.</b> The DROID replays used recorded joint states and the logged extrinsics as priors, plus robot CAD the agent downloaded.</li>
+          <li><b>Not faithful in every detail.</b> ep0's marker lands 13&nbsp;cm off, and its later roll is missing. The cube completes 3 of 5 turns, time-warped, with a lightened cube. The serving replay's right-hand grasp doesn't match the video.</li>
+          <li><b>Not unassisted for dexterity.</b> The cube's event-level objective was my idea. The serving result used supplied MANO hands and a point cloud.</li>
+          <li><b>Sparse image metrics.</b> Alignment is measured on landmarks and rims, not dense masks; held-out landmarks were re-marked once in two tasks.</li>
+          <li><b>Cost.</b> 46–57 minutes per DROID episode; roughly 4 hours of agent time each for the cube and the serving video, with 260k–350k output tokens. The cube's source clip is third-party footage, which is why I don't reproduce it here.</li>
+        </ul>
+      </div>
+
+      <hr>
+
+      <p class="ack"><b>Code.</b> The robot reconstructions, including the failed microphone runs and their diagnostics, are at <a href="https://github.com/lingxiao-guo/GPT6-real2sim">github.com/lingxiao-guo/GPT6-real2sim</a>. The dexterous retargeting code is at <a href="https://github.com/lingxiao-guo/GPT6-dex-physical-retarget">github.com/lingxiao-guo/GPT6-dex-physical-retarget</a>. A longer, more speculative essay on what agents mean for which robotics research is still worth doing grew out of the same experiments; this post sticks to what happened.</p>
+
+      <h2 id="refs" data-toc="References">References</h2>
+      <ol class="refs">
+        <li id="ref-1">Alexander Khazatsky, Karl Pertsch, et al. <a href="https://droid-dataset.github.io/">DROID: A Large-Scale In-the-Wild Robot Manipulation Dataset.</a> RSS, 2024.</li>
+        <li id="ref-2">Javier Romero, Dimitrios Tzionas, and Michael J. Black. <a href="https://mano.is.tue.mpg.de/">Embodied Hands: Modeling and Capturing Hands and Bodies Together.</a> SIGGRAPH Asia, 2017.</li>
+        <li id="ref-3"><a href="https://github.com/facebookresearch/map-anything">MapAnything: Universal Feed-Forward Metric 3D Reconstruction.</a> 2025.</li>
+        <li id="ref-4">Emanuel Todorov, Tom Erez, and Yuval Tassa. <a href="https://mujoco.org/">MuJoCo: A Physics Engine for Model-Based Control.</a> IROS, 2012.</li>
+      </ol>
+
+      <h3 id="cite" data-toc="Cite">Cite this post</h3>
+      <pre class="bibtex" data-copy><code>@misc{guo2026agentreal2sim,
+  title  = {An Agent in the Physics Sandbox: Real2Sim and Dexterous Retargeting with GPT-6},
+  author = {Guo, Lingxiao},
+  year   = {2026},
+  month  = {November},
+  url    = {https://lingxiao-guo.github.io/blog/agentic-real2sim/}
+}</code></pre>
+
+      <div class="post-foot">
+        <span>&larr; <a href="../">All posts</a></span>
+        <span><a href="../astra-weight-edit/">Astra Weight Edit: An Agent That Operates on Robot Policies</a> &rarr;</span>
+      </div>
+    </article>
+  </div>
+
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/contrib/auto-render.min.js" onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}],throwOnError:false})"></script>
+  <script src="../blog.js"></script>
+</body>
+</html>
